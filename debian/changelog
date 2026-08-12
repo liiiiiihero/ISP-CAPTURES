@@ -1,0 +1,6 @@
+capture-isp-q6a (1.0.1) noble; urgency=medium
+
+  * Add the ISP calibration entry point and BLC calibration workflow.
+  * Keep the Q6A V4L2 RAW capture and ISP processing tools available.
+
+ -- Dragon Q6A SDK Maintainers <noreply@example.invalid>  Tue, 11 Aug 2026 15:00:00 +0800

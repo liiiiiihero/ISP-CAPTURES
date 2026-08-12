@@ -1,0 +1,46 @@
+# CMake build trees
+/build/
+/cmake-build-*/
+/obj-*-linux-gnu/
+
+# Debian packaging intermediates
+/debian/.debhelper/
+/debian/capture-isp-q6a/
+/debian/capture-isp-q6a.debhelper.log
+/debian/capture-isp-q6a.substvars
+/debian/debhelper-build-stamp
+/debian/files
+/debian/tmp/
+
+# Generated Debian packages and release output
+/output/
+/*.deb
+/*.ddeb
+/*.build
+/*.buildinfo
+/*.changes
+/*.dsc
+/*.tar.xz
+
+# Locally captured and processed camera data
+/captures/
+/calibration/
+/validation/
+/raw/
+/isp/
+/iq/
+/report/
+*.raw
+
+# Local editor and operating-system files
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Local assistant state
+/.agents/
+/.codex/
+
+# Accidentally downloaded package with the remote-host name
+/radxa92.168.137.30

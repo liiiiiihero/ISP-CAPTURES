@@ -1,0 +1,17 @@
+Source: capture-isp-q6a
+Section: utils
+Priority: optional
+Maintainer: Dragon Q6A SDK Maintainers <noreply@example.invalid>
+Build-Depends: debhelper-compat (= 13), cmake, g++:native, libopencv-dev
+Standards-Version: 4.6.2
+Rules-Requires-Root: no
+
+Package: capture-isp-q6a
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Provides: q6a-v4l2-raw
+Replaces: q6a-v4l2-raw (<= 1.0.1)
+Breaks: q6a-v4l2-raw (<= 1.0.1)
+Description: Q6A IMX415 RAW capture and ISP processing tools
+ Provides V4L2 RAW10 capture, media diagnostics, configuration validation,
+ and a reference ISP processing pipeline for the Radxa Dragon Q6A.
