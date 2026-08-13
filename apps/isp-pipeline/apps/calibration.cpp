@@ -1,25 +1,19 @@
-#include "app_config.hpp"
-#include "capture_session.hpp"
-#include "isp/blc_calibration.hpp"
-#include "isp/config.hpp"
-#include "isp/raw10.hpp"
-#include "isp/types.hpp"
+#include "isp/blc_calibration_runner.hpp"
+#include "isp/dpc_calibration_runner.hpp"
+#include "isp/lsc_calibration_runner.hpp"
+
+#include "isp/calibration_capture.hpp"
 
 #include <charconv>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
-#include <iomanip>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
 #include <string>
-#include <vector>
+#include <optional>
 
-#ifndef CAPTURE_ISP_CONFIG_DIR
-#error "CAPTURE_ISP_CONFIG_DIR must be defined by CMake"
-#endif
 constexpr const char *kCalibrationBaseDirectory ="/home/radxa/userwork/calibration";
 
 namespace
@@ -33,19 +27,31 @@ namespace
         Wb,
         Ccm
     };
+    enum class CalibrationPlan
+    {
+        Single,
+        Through,
+        All
+    };
 
     struct CalibrationOptions
     {
-        CalibrationStage stage = CalibrationStage::Blc;
+        CalibrationPlan plan = CalibrationPlan::Single;
+        std::optional<CalibrationStage> target_stage;
         std::filesystem::path relative_path;
         std::uint32_t frames = 16U;
+    };
+    struct StageSelection
+    {
+        CalibrationPlan plan = CalibrationPlan::Single;
+        std::optional<CalibrationStage> target_stage;
     };
 
     std::string usage(const char *program)
     {
         return std::string("Usage: ") + program +
-            " --stage <blc|dpc|lsc|wb|ccm> "
-            "--root <capture_root> [--frames <count>]";
+            " --stage <blc|dpc|lsc|wb|ccm|to_blc|to_dpc|to_lsc|to_wb|to_ccm|all> "
+            "--path <session_root> [--frames <count>]";
     }
 
     std::uint32_t parseFrameCount(const std::string &value)
@@ -67,7 +73,7 @@ namespace
         return static_cast<std::uint32_t>(parsed_value);
     }
 
-    CalibrationStage parseStage(const std::string &value)
+    CalibrationStage parseCalibrationStageName(const std::string &value)
     {
         if (value == "blc")
         {
@@ -94,8 +100,30 @@ namespace
             return CalibrationStage::Ccm;
         }
 
-        throw std::invalid_argument( "Unknown calibration stage: " + value );
+        throw std::invalid_argument(
+            "Unknown calibration stage: " + value
+        );
     }
+    StageSelection parseStage(const std::string &value)
+    {
+        if (value == "all")
+        {
+            return StageSelection{
+                CalibrationPlan::All,
+                std::nullopt
+            };
+        }
+
+        const bool through = value.rfind("to_", 0) == 0U;
+        const std::string stage_name = through ? value.substr(3U) : value;
+
+        return StageSelection{
+            through ? CalibrationPlan::Through
+                    : CalibrationPlan::Single,
+            parseCalibrationStageName(stage_name)
+        };
+    }
+
 
     CalibrationOptions parseArguments(int argc, char **argv)
     {
@@ -115,7 +143,9 @@ namespace
                     );
                 }
 
-                options.stage = parseStage(argv[++index]);
+                const StageSelection selection = parseStage(argv[++index]);
+                options.plan = selection.plan;
+                options.target_stage = selection.target_stage;
                 stage_provided = true;
             }
             else if (argument == "--path")
@@ -186,6 +216,130 @@ namespace
 
         return options;
     }
+    const char *stageName(CalibrationStage stage)
+    {
+        switch (stage)
+        {
+            case CalibrationStage::Blc:
+                return "BLC";
+            case CalibrationStage::Dpc:
+                return "DPC";
+            case CalibrationStage::Lsc:
+                return "LSC";
+            case CalibrationStage::Wb:
+                return "WB";
+            case CalibrationStage::Ccm:
+                return "CCM";
+        }
+
+        throw std::runtime_error("Invalid calibration stage");
+    }
+    void waitForStageReady(CalibrationStage stage)
+    {
+        std::cout
+            << "\n[" << stageName(stage) << "] 请准备当前标定场景。\n";
+
+        switch (stage)
+        {
+            case CalibrationStage::Blc:
+                std::cout << "请遮挡镜头，准备暗场。\n";
+                break;
+
+            case CalibrationStage::Dpc:
+                std::cout << "请准备 DPC 所需的测试场景。\n";
+                break;
+
+            case CalibrationStage::Lsc:
+                std::cout << "请放置均匀平场板，并等待光源稳定。\n";
+                break;
+
+            case CalibrationStage::Wb:
+                std::cout << "请准备灰卡和标准光源。\n";
+                break;
+
+            case CalibrationStage::Ccm:
+                std::cout << "请准备色卡和标准光源。\n";
+                break;
+        }
+
+        std::cout << "按 Enter 开始采集，输入 q 退出："
+                << std::flush;
+
+        std::string command;
+        if (!std::getline(std::cin, command))
+        {
+            throw std::runtime_error(
+                "Failed to read calibration command"
+            );
+        }
+
+        if (command == "q" || command == "Q")
+        {
+            throw std::runtime_error(
+                "Calibration cancelled by user"
+            );
+        }
+
+        if (!command.empty())
+        {
+            throw std::invalid_argument(
+                "Only Enter or q is accepted at this prompt"
+            );
+        }
+    }
+    std::filesystem::path stageRawDirectory(const std::filesystem::path &raw_directory,CalibrationStage stage)
+    {
+        return raw_directory / stageName(stage);
+    }
+    Isp::CalibrationCaptureResult captureContinuousStage(std::uint32_t frame_count,const std::filesystem::path &raw_directory,CalibrationStage stage)
+    {
+        const std::filesystem::path stage_directory =
+            stageRawDirectory(raw_directory, stage);
+
+        if (std::filesystem::exists(stage_directory))
+        {
+            if (!std::filesystem::is_directory(stage_directory))
+            {
+                throw std::runtime_error(
+                    "Stage RAW path is not a directory: " +
+                    stage_directory.string()
+                );
+            }
+
+            if (!std::filesystem::is_empty(stage_directory))
+            {
+                throw std::runtime_error(
+                    "Stage RAW directory is not empty: " +
+                    stage_directory.string()
+                );
+            }
+        }
+
+        std::filesystem::create_directories(stage_directory);
+
+        waitForStageReady(stage);
+
+        std::cout
+            << "[" << stageName(stage)
+            << "] 开始采集 " << frame_count << " 帧。\n";
+
+        Isp::CalibrationCaptureResult capture =
+            Isp::captureCalibrationFrames(
+                frame_count,
+                stage_directory
+            );
+
+        std::cout
+            << "[" << stageName(stage)
+            << "] 采集完成，共 "
+            << capture.frames.size()
+            << " 帧。\n";
+
+        return capture;
+    }
+
+
+
 
     void prepareOutputDirectories(
         const std::filesystem::path &root ,
@@ -221,142 +375,205 @@ namespace
         std::filesystem::create_directories(report_directory);
     }
 
-    void writeBlcOutputs(
-        const std::filesystem::path &iq_directory,
-        const std::filesystem::path &report_directory,
-        const Isp::Blc_Calibration_Result &result,
-        std::uint64_t nonzero_padding_bytes)
+}  // namespace
+void runContinuousCalibration(
+    const CalibrationOptions &options,
+    const std::filesystem::path &raw_directory,
+    const std::filesystem::path &iq_directory,
+    const std::filesystem::path &report_directory
+)
+{
+    if (options.plan == CalibrationPlan::All)
     {
-        const auto &r = result.Channels[Isp::siteIndex(Isp::CfaSite::R)];
-        const auto &gr = result.Channels[Isp::siteIndex(Isp::CfaSite::Gr)];
-        const auto &gb = result.Channels[Isp::siteIndex(Isp::CfaSite::Gb)];
-        const auto &b = result.Channels[Isp::siteIndex(Isp::CfaSite::B)];
-
-        std::ofstream iq_file(iq_directory / "blc.conf");
-        if (!iq_file)
-        {
-            throw std::runtime_error("Failed to create blc.conf");
-        }
-
-        iq_file << "black.r=" << r.candidate_leevel << '\n';
-        iq_file << "black.gr=" << gr.candidate_leevel << '\n';
-        iq_file << "black.gb=" << gb.candidate_leevel << '\n';
-        iq_file << "black.b=" << b.candidate_leevel << '\n';
-
-        std::ofstream report_file(report_directory / "blc_report.txt");
-        if (!report_file)
-        {
-            throw std::runtime_error("Failed to create blc_report.txt");
-        }
-
-        report_file << std::fixed << std::setprecision(3);
-        report_file << "stage=blc\n";
-        report_file << "frame_count=" << result.frame_count << '\n';
-        report_file << "stable=" << std::boolalpha << result.stable << '\n';
-        report_file << "raw.nonzero_padding_bytes="
-                    << nonzero_padding_bytes << '\n';
-
-        report_file << "r.sample_count=" << r.sample_count << '\n';
-        report_file << "r.mean=" << r.mean << '\n';
-        report_file << "r.median=" << r.median << '\n';
-        report_file << "r.standard_deviation=" << r.standard_deviation << '\n';
-        report_file << "r.frame_median_min=" << r.frame_median_min << '\n';
-        report_file << "r.frame_median_max=" << r.frame_median_max << '\n';
-
-        report_file << "gr.sample_count=" << gr.sample_count << '\n';
-        report_file << "gr.mean=" << gr.mean << '\n';
-        report_file << "gr.median=" << gr.median << '\n';
-        report_file << "gr.standard_deviation=" << gr.standard_deviation << '\n';
-        report_file << "gr.frame_median_min=" << gr.frame_median_min << '\n';
-        report_file << "gr.frame_median_max=" << gr.frame_median_max << '\n';
-
-        report_file << "gb.sample_count=" << gb.sample_count << '\n';
-        report_file << "gb.mean=" << gb.mean << '\n';
-        report_file << "gb.median=" << gb.median << '\n';
-        report_file << "gb.standard_deviation=" << gb.standard_deviation << '\n';
-        report_file << "gb.frame_median_min=" << gb.frame_median_min << '\n';
-        report_file << "gb.frame_median_max=" << gb.frame_median_max << '\n';
-
-        report_file << "b.sample_count=" << b.sample_count << '\n';
-        report_file << "b.mean=" << b.mean << '\n';
-        report_file << "b.median=" << b.median << '\n';
-        report_file << "b.standard_deviation=" << b.standard_deviation << '\n';
-        report_file << "b.frame_median_min=" << b.frame_median_min << '\n';
-        report_file << "b.frame_median_max=" << b.frame_median_max << '\n';
+        throw std::runtime_error(
+            "--stage all requires WB and CCM calibration, "
+            "which are not implemented yet"
+        );
     }
 
-    void runBlcCalibration(
+    if (!options.target_stage.has_value())
+    {
+        throw std::runtime_error(
+            "A target stage is required for a through calibration"
+        );
+    }
+
+    if (*options.target_stage == CalibrationStage::Wb ||
+        *options.target_stage == CalibrationStage::Ccm)
+    {
+        throw std::runtime_error(
+            "Through calibration currently supports only BLC, DPC and LSC"
+        );
+    }
+
+    const std::filesystem::path blc_iq_file =
+        iq_directory / "blc.conf";
+
+    const std::filesystem::path dpc_iq_file =
+        iq_directory / "dpc.conf";
+
+    const Isp::CalibrationCaptureResult blc_capture =
+        captureContinuousStage(
+            options.frames,
+            raw_directory,
+            CalibrationStage::Blc
+        );
+
+    Isp::runBlcCalibrationFromFrames(
+        blc_capture,
+        iq_directory,
+        report_directory
+    );
+
+    if (*options.target_stage == CalibrationStage::Blc)
+    {
+        return;
+    }
+
+    const Isp::CalibrationCaptureResult dpc_capture =
+        captureContinuousStage(
+            options.frames,
+            raw_directory,
+            CalibrationStage::Dpc
+        );
+
+    Isp::runDpcCalibrationFromFrames(
+        dpc_capture,
+        iq_directory,
+        report_directory,
+        blc_iq_file
+    );
+
+    if (*options.target_stage == CalibrationStage::Dpc)
+    {
+        return;
+    }
+
+    const Isp::CalibrationCaptureResult lsc_capture =
+        captureContinuousStage(
+            options.frames,
+            raw_directory,
+            CalibrationStage::Lsc
+        );
+
+    Isp::runLscCalibrationFromFrames(
+        lsc_capture,
+        iq_directory,
+        report_directory,
+        blc_iq_file,
+        dpc_iq_file
+    );
+}
+
+void runSelectedCalibration(
         const CalibrationOptions &options,
         const std::filesystem::path &raw_directory,
         const std::filesystem::path &iq_directory,
         const std::filesystem::path &report_directory)
+{
+    if (options.plan == CalibrationPlan::Through)
     {
-        const std::filesystem::path config_directory = CAPTURE_ISP_CONFIG_DIR;
-        const std::filesystem::path capture_config_path = config_directory / "imx415-raw.conf";
-        const std::filesystem::path isp_config_path = config_directory / "imx415_learning.conf";
-        q6a::AppConfig capture_config = q6a::load_config(capture_config_path.string());
-        Isp::IspConfig isp_config = Isp::loadConfig(isp_config_path);
-
-        capture_config.output_directory = raw_directory.string();
-        capture_config.capture_count = options.frames;
-
-        const q6a::CaptureResult capture_result = q6a::run_capture(capture_config);
-
-        if (capture_result.frames.size() != options.frames)
-        {
-            throw std::runtime_error(
-                "Captured frame count does not match requested frame count"
-            );
-        }
-
-        const std::uint64_t expected_raw_bytes = static_cast<std::uint64_t>(isp_config.raw.height) * static_cast<std::uint64_t>(isp_config.raw.stride);
-
-        if (capture_result.format.height != isp_config.raw.height ||
-            capture_result.format.width != isp_config.raw.width ||
-            capture_result.format.bytes_per_line != isp_config.raw.stride ||
-            capture_result.format.size_image != expected_raw_bytes)
-        {
-            throw std::runtime_error(
-                "Capture format does not match ISP RAW format"
-            );
-        }
-
-        std::vector<Isp::RawFrame> dark_frames;
-        dark_frames.reserve(capture_result.frames.size());
-        std::uint64_t nonzero_padding_bytes = 0U;
-
-        for (const q6a::FrameMetadata &metadata : capture_result.frames)
-        {
-            if (metadata.bytes_used != expected_raw_bytes)
-            {
-                throw std::runtime_error(
-                    "Captured RAW byte count does not match ISP format"
-                );
-            }
-
-            Isp::Raw10UnpackReport unpack_report{};
-            dark_frames.push_back(
-                Isp::unpackRaw10(
-                    metadata.file,
-                    isp_config.raw,
-                    unpack_report
-                )
-            );
-
-            nonzero_padding_bytes += unpack_report.nonzero_padding_bytes;
-        }
-
-        const Isp::Blc_Calibration_Result result = Isp::Calibration_BLC(dark_frames);
-
-        writeBlcOutputs(
+        runContinuousCalibration(
+            options,
+            raw_directory,
             iq_directory,
-            report_directory,
-            result,
-            nonzero_padding_bytes
+            report_directory
+        );
+        return;
+    }
+    if (options.plan == CalibrationPlan::All)
+    {
+        throw std::runtime_error(
+            "--stage all requires WB and CCM calibration, "
+            "which are not implemented yet"
         );
     }
+    if (!options.target_stage.has_value())
+    {
+            throw std::runtime_error(
+                "A target stage is required for a selected calibration"
+            );
+        }
 
-    }  // namespace
+        switch (*options.target_stage)
+        {
+            case CalibrationStage::Blc:
+                Isp::runBlcCalibration(
+                    options.frames,
+                    raw_directory,
+                    iq_directory,
+                    report_directory
+                );
+                return;
+
+            case CalibrationStage::Dpc:
+            {
+                const std::filesystem::path blc_iq_file = iq_directory / "blc.conf";
+                if (!std::filesystem::exists(blc_iq_file))
+                {
+                    throw std::runtime_error(
+                        "DPC requires BLC parameters: " +
+                        blc_iq_file.string()
+                    );
+                }
+                Isp::runDpcCalibration(
+                    options.frames,
+                    raw_directory,
+                    iq_directory,
+                    report_directory,
+                    blc_iq_file
+                );
+                return;
+            }
+            case CalibrationStage::Lsc:
+            {
+                const std::filesystem::path blc_iq_file = iq_directory / "blc.conf";
+                const std::filesystem::path dpc_iq_file = iq_directory / "dpc.conf";
+                if (!std::filesystem::exists(blc_iq_file))
+                {
+                    throw std::runtime_error(
+                        "LSC requires BLC parameters: " +
+                        blc_iq_file.string()
+                    );
+                }
+                if (!std::filesystem::exists(dpc_iq_file))
+                {
+                    throw std::runtime_error(
+                        "LSC requires DPC parameters: " +
+                        dpc_iq_file.string()
+                    );
+                }
+                Isp::runLscCalibration(
+                    options.frames,
+                    raw_directory,
+                    iq_directory,
+                    report_directory,
+                    blc_iq_file,
+                    dpc_iq_file
+                );
+                return;
+            }
+
+            case CalibrationStage::Wb:
+            {
+                 throw std::runtime_error(
+                    "WB calibration is not implemented yet"
+                );
+            }
+               
+
+            case CalibrationStage::Ccm:
+            {
+                 throw std::runtime_error(
+                    "CCM calibration is not implemented yet"
+                );
+            }
+        
+               
+    }
+    throw std::runtime_error("Invalid calibration stage");
+}
+
 
     int main(int argc, char **argv)
     {
@@ -375,8 +592,7 @@ namespace
                 report_directory
             );
            
-
-            runBlcCalibration(
+            runSelectedCalibration(
                 options,
                 raw_directory,
                 iq_directory,

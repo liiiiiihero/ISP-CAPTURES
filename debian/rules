@@ -8,3 +8,8 @@ export CXX = $(DEB_HOST_GNU_TYPE)-g++
 
 override_dh_auto_configure:
 	dh_auto_configure -- -DCMAKE_BUILD_TYPE=Release
+	
+DEB_DESTDIR ?= ..	
+
+override_dh_builddeb:
+	dh_builddeb --destdir=$(DEB_DESTDIR)

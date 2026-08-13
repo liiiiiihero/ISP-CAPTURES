@@ -14,7 +14,9 @@ add_library(isp_reference
     src/BLC/black_level.cpp 
     src/BLC/blc_calibration.cpp
     src/LSC/lens_shading.cpp
+    src/LSC/lsc_calibration.cpp
     src/DPC/defective_pixel.cpp
+    src/DPC/dpc_calibration.cpp
     src/WB/white_balance.cpp
     src/DEMOSAIC/demosaic.cpp
     src/CCM/color_matrix.cpp
@@ -40,7 +42,14 @@ target_link_libraries(capture_isp_q6a PRIVATE isp_reference q6a_v4l2_raw_core)
 target_compile_options(capture_isp_q6a PRIVATE -Wall -Wextra -Wpedantic)
 target_compile_definitions( capture_isp_q6a PRIVATE CAPTURE_ISP_CONFIG_DIR="${CAPTURE_ISP_CONFIG_INSTALL_DIR}")
 
-add_executable(isp_calibrate apps/calibration.cpp)
+add_executable(isp_calibrate
+    apps/calibration.cpp
+    src/common/calibration_capture.cpp
+    src/BLC/blc_calibration_runner.cpp
+    src/DPC/dpc_calibration_runner.cpp
+    src/LSC/lsc_calibration_runner.cpp
+
+)
 target_link_libraries( isp_calibrate PRIVATE isp_reference q6a_v4l2_raw_core)
 target_compile_options( isp_calibrate PRIVATE -Wall -Wextra -Wpedantic)
 target_compile_definitions(isp_calibrate PRIVATE CAPTURE_ISP_CONFIG_DIR="${CAPTURE_ISP_CONFIG_INSTALL_DIR}")

@@ -28,7 +28,5 @@ namespace Isp
     };
 
     Blc_Calibration_Result Calibration_BLC(const std::vector<RawFrame>& dark_frames);
-    
-    
 
 }
