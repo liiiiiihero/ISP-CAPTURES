@@ -2,6 +2,25 @@
 /build/
 /cmake-build-*/
 /obj-*-linux-gnu/
+/compile_commands.json
+
+# Compiler and generated language artifacts
+*.o
+*.a
+*.so
+*.d
+*.gch
+*.gcda
+*.gcno
+*.gcov
+
+# Python and MATLAB local/generated files
+__pycache__/
+*.py[cod]
+*.pyo
+*.asv
+*.mex*
+*.mat
 
 # Debian packaging intermediates
 /debian/.debhelper/
@@ -31,6 +50,14 @@
 /iq/
 /report/
 *.raw
+
+# Generated capture sessions kept below the repository data directory.
+# Keep source fixtures under data/ only when they are intentionally tracked.
+/data/*/raw/
+/data/*/isp/
+/data/*/iq/
+/data/*/report/
+/data/*/preview/
 
 # Local editor and operating-system files
 *.swp
