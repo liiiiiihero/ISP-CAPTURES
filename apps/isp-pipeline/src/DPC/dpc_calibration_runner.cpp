@@ -4,6 +4,8 @@
 #include "isp/calibration_capture.hpp"
 #include "isp/config.hpp"
 #include "isp/dpc_calibration.hpp"
+#include "isp/defective_pixel.hpp"
+#include "isp/image_io.hpp"
 
 #include <fstream>
 #include <iomanip>
@@ -20,6 +22,8 @@ namespace Isp
             const std::filesystem::path &report_directory,
             const Dpc_Calibration_Result &result,
             std::uint64_t nonzero_padding_bytes,
+            const std::filesystem::path &preview_directory,
+            const RawFrame &preview_frame,
             const std::filesystem::path &blc_iq_file
         )
         {
@@ -56,6 +60,24 @@ namespace Isp
                         << result.candidate_threshold << '\n';
             report_file << "candidate_count="
                         << result.candidate_count << '\n';
+
+            const std::filesystem::path dpc_preview_directory =
+                preview_directory / "DPC";
+            std::filesystem::create_directories(dpc_preview_directory);
+            saveRaw16Png(
+                dpc_preview_directory / "dpc_bayer16.png",
+                preview_frame
+            );
+            saveRawPreviewPng(
+                dpc_preview_directory / "dpc_preview8.png",
+                preview_frame
+            );
+            report_file << "preview.raw16="
+                        << (dpc_preview_directory / "dpc_bayer16.png")
+                        << '\n';
+            report_file << "preview.visual8="
+                        << (dpc_preview_directory / "dpc_preview8.png")
+                        << '\n';
         }
 
     }  // namespace
@@ -63,6 +85,7 @@ namespace Isp
     const CalibrationCaptureResult &capture,
     const std::filesystem::path &iq_directory,
     const std::filesystem::path &report_directory,
+    const std::filesystem::path &preview_directory,
     const std::filesystem::path &blc_iq_file
     )
     {
@@ -81,11 +104,22 @@ namespace Isp
 
         const Dpc_Calibration_Result result = Calibration_DPC(blc_frames);
 
+        const DefectivePixelConfig preview_config{
+            true,
+            result.candidate_threshold
+        };
+        const RawFrame preview_frame = correctDefectivePixels(
+            blc_frames.front(),
+            preview_config
+        );
+
         writeDpcOutputs(
             iq_directory,
             report_directory,
             result,
             capture.nonzero_padding_bytes,
+            preview_directory,
+            preview_frame,
             blc_iq_file
         );
     }
@@ -95,6 +129,7 @@ namespace Isp
         const std::filesystem::path &raw_directory,
         const std::filesystem::path &iq_directory,
         const std::filesystem::path &report_directory,
+        const std::filesystem::path &preview_directory,
         const std::filesystem::path &blc_iq_file
     )
     {
@@ -106,6 +141,7 @@ namespace Isp
             capture,
             iq_directory,
             report_directory,
+            preview_directory,
             blc_iq_file
         );
     }

@@ -1,6 +1,8 @@
 #include "isp/blc_calibration_runner.hpp"
+#include "isp/ccm_calibration_runner.hpp"
 #include "isp/dpc_calibration_runner.hpp"
 #include "isp/lsc_calibration_runner.hpp"
+#include "isp/wb_calibration_runner.hpp"
 
 #include "isp/calibration_capture.hpp"
 
@@ -30,8 +32,7 @@ namespace
     enum class CalibrationPlan
     {
         Single,
-        Through,
-        All
+        Through
     };
 
     struct CalibrationOptions
@@ -109,8 +110,8 @@ namespace
         if (value == "all")
         {
             return StageSelection{
-                CalibrationPlan::All,
-                std::nullopt
+                CalibrationPlan::Through,
+                CalibrationStage::Ccm
             };
         }
 
@@ -345,11 +346,13 @@ namespace
         const std::filesystem::path &root ,
         std::filesystem::path &raw_directory,
         std::filesystem::path &iq_directory,
-        std::filesystem::path &report_directory)
+        std::filesystem::path &report_directory,
+        std::filesystem::path &preview_directory)
     {
         raw_directory = root / "raw";
         iq_directory = root / "iq";
         report_directory = root / "report";
+        preview_directory = root / "preview";
 
         if (std::filesystem::exists(raw_directory))
         {
@@ -373,6 +376,7 @@ namespace
         std::filesystem::create_directories(raw_directory);
         std::filesystem::create_directories(iq_directory);
         std::filesystem::create_directories(report_directory);
+        std::filesystem::create_directories(preview_directory);
     }
 
 }  // namespace
@@ -380,29 +384,14 @@ void runContinuousCalibration(
     const CalibrationOptions &options,
     const std::filesystem::path &raw_directory,
     const std::filesystem::path &iq_directory,
-    const std::filesystem::path &report_directory
+    const std::filesystem::path &report_directory,
+    const std::filesystem::path &preview_directory
 )
 {
-    if (options.plan == CalibrationPlan::All)
-    {
-        throw std::runtime_error(
-            "--stage all requires WB and CCM calibration, "
-            "which are not implemented yet"
-        );
-    }
-
     if (!options.target_stage.has_value())
     {
         throw std::runtime_error(
             "A target stage is required for a through calibration"
-        );
-    }
-
-    if (*options.target_stage == CalibrationStage::Wb ||
-        *options.target_stage == CalibrationStage::Ccm)
-    {
-        throw std::runtime_error(
-            "Through calibration currently supports only BLC, DPC and LSC"
         );
     }
 
@@ -411,6 +400,12 @@ void runContinuousCalibration(
 
     const std::filesystem::path dpc_iq_file =
         iq_directory / "dpc.conf";
+
+    const std::filesystem::path lsc_iq_file =
+        iq_directory / "lsc.conf";
+
+    const std::filesystem::path wb_iq_file =
+        iq_directory / "wb.conf";
 
     const Isp::CalibrationCaptureResult blc_capture =
         captureContinuousStage(
@@ -441,6 +436,7 @@ void runContinuousCalibration(
         dpc_capture,
         iq_directory,
         report_directory,
+        preview_directory,
         blc_iq_file
     );
 
@@ -463,13 +459,68 @@ void runContinuousCalibration(
         blc_iq_file,
         dpc_iq_file
     );
+
+    if (*options.target_stage == CalibrationStage::Lsc)
+    {
+        return;
+    }
+
+    if (*options.target_stage == CalibrationStage::Wb)
+    {
+        const Isp::CalibrationCaptureResult wb_capture =
+            captureContinuousStage(
+                options.frames,
+                raw_directory,
+                CalibrationStage::Wb
+            );
+
+        Isp::runWbCalibrationFromFrames(
+            wb_capture,
+            iq_directory,
+            report_directory,
+            preview_directory,
+            blc_iq_file,
+            dpc_iq_file,
+            lsc_iq_file
+        );
+        return;
+    }
+
+    const Isp::CalibrationCaptureResult ccm_capture =
+        captureContinuousStage(
+            options.frames,
+            raw_directory,
+            CalibrationStage::Ccm
+        );
+
+    Isp::runWbCalibrationFromColorCheckerFrames(
+        ccm_capture,
+        iq_directory,
+        report_directory,
+        preview_directory,
+        blc_iq_file,
+        dpc_iq_file,
+        lsc_iq_file
+    );
+
+    Isp::runCcmCalibrationFromFrames(
+        ccm_capture,
+        iq_directory,
+        report_directory,
+        preview_directory,
+        blc_iq_file,
+        dpc_iq_file,
+        lsc_iq_file,
+        wb_iq_file
+    );
 }
 
 void runSelectedCalibration(
         const CalibrationOptions &options,
         const std::filesystem::path &raw_directory,
         const std::filesystem::path &iq_directory,
-        const std::filesystem::path &report_directory)
+        const std::filesystem::path &report_directory,
+        const std::filesystem::path &preview_directory)
 {
     if (options.plan == CalibrationPlan::Through)
     {
@@ -477,16 +528,10 @@ void runSelectedCalibration(
             options,
             raw_directory,
             iq_directory,
-            report_directory
+            report_directory,
+            preview_directory
         );
         return;
-    }
-    if (options.plan == CalibrationPlan::All)
-    {
-        throw std::runtime_error(
-            "--stage all requires WB and CCM calibration, "
-            "which are not implemented yet"
-        );
     }
     if (!options.target_stage.has_value())
     {
@@ -521,6 +566,7 @@ void runSelectedCalibration(
                     raw_directory,
                     iq_directory,
                     report_directory,
+                    preview_directory,
                     blc_iq_file
                 );
                 return;
@@ -556,17 +602,90 @@ void runSelectedCalibration(
 
             case CalibrationStage::Wb:
             {
-                 throw std::runtime_error(
-                    "WB calibration is not implemented yet"
+                const std::filesystem::path blc_iq_file = iq_directory / "blc.conf";
+                const std::filesystem::path dpc_iq_file = iq_directory / "dpc.conf";
+                const std::filesystem::path lsc_iq_file = iq_directory / "lsc.conf";
+                if (!std::filesystem::exists(blc_iq_file))
+                {
+                    throw std::runtime_error(
+                        "WB requires BLC parameters: " +
+                        blc_iq_file.string()
+                    );
+                }
+                if (!std::filesystem::exists(dpc_iq_file))
+                {
+                    throw std::runtime_error(
+                        "WB requires DPC parameters: " +
+                        dpc_iq_file.string()
+                    );
+                }
+                if (!std::filesystem::exists(lsc_iq_file))
+                {
+                    throw std::runtime_error(
+                        "WB requires LSC parameters: " +
+                        lsc_iq_file.string()
+                    );
+                }
+                Isp::runWbCalibration(
+                    options.frames,
+                    raw_directory,
+                    iq_directory,
+                    report_directory,
+                    preview_directory,
+                    blc_iq_file,
+                    dpc_iq_file,
+                    lsc_iq_file
                 );
+                return;
             }
                
 
             case CalibrationStage::Ccm:
             {
-                 throw std::runtime_error(
-                    "CCM calibration is not implemented yet"
+                const std::filesystem::path blc_iq_file = iq_directory / "blc.conf";
+                const std::filesystem::path dpc_iq_file = iq_directory / "dpc.conf";
+                const std::filesystem::path lsc_iq_file = iq_directory / "lsc.conf";
+                const std::filesystem::path wb_iq_file = iq_directory / "wb.conf";
+                if (!std::filesystem::exists(blc_iq_file))
+                {
+                    throw std::runtime_error(
+                        "CCM requires BLC parameters: " +
+                        blc_iq_file.string()
+                    );
+                }
+                if (!std::filesystem::exists(dpc_iq_file))
+                {
+                    throw std::runtime_error(
+                        "CCM requires DPC parameters: " +
+                        dpc_iq_file.string()
+                    );
+                }
+                if (!std::filesystem::exists(lsc_iq_file))
+                {
+                    throw std::runtime_error(
+                        "CCM requires LSC parameters: " +
+                        lsc_iq_file.string()
+                    );
+                }
+                if (!std::filesystem::exists(wb_iq_file))
+                {
+                    throw std::runtime_error(
+                        "CCM requires WB parameters: " +
+                        wb_iq_file.string()
+                    );
+                }
+                Isp::runCcmCalibration(
+                    options.frames,
+                    raw_directory,
+                    iq_directory,
+                    report_directory,
+                    preview_directory,
+                    blc_iq_file,
+                    dpc_iq_file,
+                    lsc_iq_file,
+                    wb_iq_file
                 );
+                return;
             }
         
                
@@ -584,19 +703,22 @@ void runSelectedCalibration(
             std::filesystem::path raw_directory;
             std::filesystem::path iq_directory;
             std::filesystem::path report_directory;
+            std::filesystem::path preview_directory;
 
             prepareOutputDirectories(
                 calibration_root,
                 raw_directory,
                 iq_directory,
-                report_directory
+                report_directory,
+                preview_directory
             );
            
             runSelectedCalibration(
                 options,
                 raw_directory,
                 iq_directory,
-                report_directory
+                report_directory,
+                preview_directory
             );
 
             std::cout << "Calibration completed: "

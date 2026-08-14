@@ -18,8 +18,10 @@ add_library(isp_reference
     src/DPC/defective_pixel.cpp
     src/DPC/dpc_calibration.cpp
     src/WB/white_balance.cpp
+    src/WB/wb_calibration.cpp
     src/DEMOSAIC/demosaic.cpp
     src/CCM/color_matrix.cpp
+    src/CCM/ccm_calibration.cpp
     src/GAMMA/gamma.cpp
     src/image_io.cpp
     src/statistics.cpp
@@ -45,10 +47,12 @@ target_compile_definitions( capture_isp_q6a PRIVATE CAPTURE_ISP_CONFIG_DIR="${CA
 add_executable(isp_calibrate
     apps/calibration.cpp
     src/common/calibration_capture.cpp
+    src/common/calibration_preprocess.cpp
     src/BLC/blc_calibration_runner.cpp
     src/DPC/dpc_calibration_runner.cpp
     src/LSC/lsc_calibration_runner.cpp
-
+    src/WB/wb_calibration_runner.cpp
+    src/CCM/ccm_calibration_runner.cpp
 )
 target_link_libraries( isp_calibrate PRIVATE isp_reference q6a_v4l2_raw_core)
 target_compile_options( isp_calibrate PRIVATE -Wall -Wextra -Wpedantic)
